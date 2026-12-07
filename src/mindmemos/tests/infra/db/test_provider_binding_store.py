@@ -4,12 +4,15 @@ from copy import deepcopy
 from types import SimpleNamespace
 
 import pytest
+from mindmemos.config import QdrantConfig
+from mindmemos.infra.db import EntityPoint, MemoryPoint, QdrantStore, SparseVectorData
 from mindmemos.provider_bindings import (
     ProviderBindingRecord,
     ProviderBindingScope,
     QdrantProviderBindingStore,
     _config_hash,
 )
+from qdrant_client import AsyncQdrantClient
 
 
 class FakeQdrant:
@@ -83,3 +86,77 @@ async def test_store_rewrites_legacy_router_only_hash_once() -> None:
 
     assert len(qdrant.upserts) == 2
     assert qdrant.existing.payload["config_hash"] != _config_hash(record.routers)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("namespace_enabled", [False, True])
+async def test_qdrant_has_project_vectors_distinguishes_empty_pending_memory_and_entity(
+    namespace_enabled: bool,
+) -> None:
+    client = AsyncQdrantClient(":memory:")
+    cfg = QdrantConfig(
+        url="http://unused",
+        memory_collection="default_memos",
+        entity_collection="default_entities",
+        source_collection="default_sources",
+        vector_size=2,
+        project_collection_namespace_enabled=namespace_enabled,
+    )
+    qdrant = QdrantStore(cfg, client=client)
+    store = QdrantProviderBindingStore(clients=SimpleNamespace(qdrant=qdrant))
+    try:
+        await qdrant.ensure_schema()
+
+        assert await store.has_project_vectors("proj-empty") is False
+
+        pending_id = "00000000-0000-0000-0000-000000000101"
+        await qdrant.upsert_memory(
+            MemoryPoint(
+                memory_id=pending_id,
+                semantic_vector=[0.0, 0.0],
+                bm25_vector=SparseVectorData(indices=[1], values=[1.0]),
+                payload={
+                    "memory_id": pending_id,
+                    "project_id": "proj-pending",
+                    "content": "pending",
+                    "status": "active",
+                    "mem_type": "fact",
+                    "metadata": {"vector_pending": True},
+                },
+            )
+        )
+        assert await store.has_project_vectors("proj-pending") is False
+
+        mem_id = "00000000-0000-0000-0000-000000000102"
+        await qdrant.upsert_memory(
+            MemoryPoint(
+                memory_id=mem_id,
+                semantic_vector=[1.0, 0.0],
+                bm25_vector=SparseVectorData(indices=[1], values=[1.0]),
+                payload={
+                    "memory_id": mem_id,
+                    "project_id": "proj-memory",
+                    "content": "materialized",
+                    "status": "active",
+                    "mem_type": "fact",
+                },
+            )
+        )
+        assert await store.has_project_vectors("proj-memory") is True
+
+        ent_id = "00000000-0000-0000-0000-000000000103"
+        await qdrant.upsert_entity(
+            EntityPoint(
+                entity_id=ent_id,
+                vector=[0.0, 1.0],
+                bm25_vector=SparseVectorData(indices=[1], values=[1.0]),
+                payload={
+                    "entity_id": ent_id,
+                    "project_id": "proj-entity",
+                    "name": "Alice",
+                },
+            )
+        )
+        assert await store.has_project_vectors("proj-entity") is True
+    finally:
+        await client.close()

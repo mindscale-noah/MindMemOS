@@ -28,10 +28,20 @@ from mindmemos.typing.service import AddPipelineInput, AddPipelineSyncResult
 from mindmemos.typing.skill import SkillBinding
 from mindmemos.workers import legacy_skill_trajectory as relay
 from mindmemos_skill.api.entries.fastapi import create_app
+from mindmemos_skill.api.legacy_skill import build_legacy_version
 from mindmemos_skill.api.service import SkillService
+from mindmemos_skill.api.typing import LegacySkillVersion
 from mindmemos_skill.config.config import FastAPIConfig, HttpAuthConfig
 from mindmemos_skill.infra.database import Scope, SQLiteConfig, SQLiteDatabase
-from mindmemos_skill.persistence.constants import SKILL_VERSIONS_TABLE, SKILLS_TABLE, TRAJECTORIES_TABLE
+from mindmemos_skill.persistence.constants import (
+    LEGACY_SKILL_ID_MAP,
+    LEGACY_SKILL_SOURCE,
+    SKILL_VERSIONS_TABLE,
+    SKILLS_TABLE,
+    TRAJECTORIES_TABLE,
+)
+from mindmemos_skill.persistence.db_services.skills.legacy import legacy_target_id
+from mindmemos_skill.persistence.db_services.skills.typing import SkillRecord
 from mindmemos_skill.persistence.factory import create_persistence
 from mindmemos_skill.persistence.observability import AlgorithmAuditPersistence
 from mindmemos_skill.pipelines.builtin_pipelines.repository.config import RepositoryPipelineConfig
@@ -231,3 +241,116 @@ async def test_add_lifecycle_updates_existing_imported_trajectory(relay_apps, ou
     with target.session(Scope(fields={"project_id": PROJECT})) as session:
         assert await session.database.count(TRAJECTORIES_TABLE) == 1
         assert await session.database.count(SKILL_VERSIONS_TABLE) == 1
+
+
+@pytest.mark.asyncio
+async def test_deletion_before_delayed_version_keeps_skill_hidden(relay_apps):
+    """A deletion arriving before an in-flight root version must prevent resurrection."""
+    old, outbound, target, queue, _ = relay_apps
+    response = await old.post("/v1/skills/register", json={"name": "demo", "content": CONTENT})
+    assert response.status_code == 200
+    root = response.json()["data"]
+    family_id = root["cloud_skill_id"]
+    assert queue.qsize() == 1
+    project, version_id, kind = queue.get_nowait()
+    queue.task_done()
+    assert kind == "version"
+
+    version_in_flight = asyncio.Event()
+    allow_version = asyncio.Event()
+    base_transport = outbound._transport
+
+    async def gated_forward(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/internal/v1/legacy-skill/versions":
+            version_in_flight.set()
+            await allow_version.wait()
+        return await base_transport.handle_async_request(request)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(gated_forward), base_url="http://gateway") as gated:
+        version_task = asyncio.create_task(
+            relay._deliver(gated, project, version_id, MEMORY_SECRET, kind="version")
+        )
+        await version_in_flight.wait()
+
+        assert (await old.post(f"/v1/skills/{family_id}/delete")).status_code == 200
+        assert queue.qsize() == 1
+        del_project, del_family_id, del_kind = queue.get_nowait()
+        queue.task_done()
+        assert del_kind == "deletion"
+        assert await relay._deliver(gated, del_project, del_family_id, MEMORY_SECRET, kind="deletion")
+        assert await relay._deliver(gated, del_project, del_family_id, MEMORY_SECRET, kind="deletion")
+
+        allow_version.set()
+        assert await version_task is False
+
+    expected_skill_id = legacy_target_id(PROJECT, family_id, "sk-")
+    with target.session(Scope(fields={"project_id": PROJECT})) as session:
+        family = await session.database.get(SKILLS_TABLE, {"project_id": PROJECT, "skill_id": expected_skill_id})
+        assert family is not None
+        assert family["is_deleted"] is True
+        assert family["active_version_id"] is None
+        assert family["registration_source"] == LEGACY_SKILL_SOURCE
+        assert await session.database.count(SKILL_VERSIONS_TABLE) == 0
+        assert await session.database.count(LEGACY_SKILL_ID_MAP) == 0
+        assert await session.skills.list_skills(limit=50, offset=0) == []
+
+
+@pytest.mark.asyncio
+async def test_delete_legacy_family_tombstone_blocks_late_import_and_protects_non_legacy(relay_apps):
+    """Persistence tombstone blocks late legacy versions without affecting non-legacy families."""
+    _, _, target, _, _ = relay_apps
+    legacy_family_id = str(uuid4())
+    delivery = LegacySkillVersion(
+        version_id=str(uuid4()),
+        cloud_skill_id=legacy_family_id,
+        content_hash="a" * 64,
+        skill_name="demo",
+        version_label="0.1.0",
+        status="published",
+        origin="edge",
+        created_at=datetime.now(UTC),
+        content=CONTENT,
+    )
+    version = build_legacy_version(PROJECT, delivery)
+
+    with target.session(Scope(fields={"project_id": PROJECT})) as session:
+        async with session.transaction() as tx:
+            await tx.skills.delete_legacy_family(legacy_family_id)
+            await tx.skills.delete_legacy_family(legacy_family_id)
+
+    with target.session(Scope(fields={"project_id": PROJECT})) as session:
+        with pytest.raises(ValueError, match="conflicts"):
+            async with session.transaction() as tx:
+                await tx.skills.replicate_legacy_version(version, legacy_family_id, delivery.version_id)
+
+    with target.session(Scope(fields={"project_id": PROJECT})) as session:
+        assert await session.database.count(SKILL_VERSIONS_TABLE) == 0
+        assert await session.database.count(LEGACY_SKILL_ID_MAP) == 0
+
+    non_legacy_id = str(uuid4())
+    derived_id = legacy_target_id(PROJECT, non_legacy_id, "sk-")
+    non_legacy_version = version.model_copy(update={"version_id": f"sv-{uuid4().hex}", "skill_id": derived_id})
+    now = datetime.now(UTC)
+    with target.session(Scope(fields={"project_id": PROJECT})) as session:
+        async with session.transaction() as tx:
+            await tx.database.upsert(
+                SKILL_VERSIONS_TABLE,
+                [non_legacy_version.model_dump()],
+                conflict_fields=["project_id", "version_id"],
+            )
+            await tx.database.upsert(
+                SKILLS_TABLE,
+                [
+                    SkillRecord(
+                        project_id=PROJECT,
+                        skill_id=derived_id,
+                        name="native",
+                        registration_source="local",
+                        active_version_id=non_legacy_version.version_id,
+                        created_at=now,
+                        updated_at=now,
+                    ).model_dump()
+                ],
+            )
+            with pytest.raises(ValueError, match="not a legacy import"):
+                await tx.skills.delete_legacy_family(non_legacy_id)

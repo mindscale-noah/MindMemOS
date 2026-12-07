@@ -44,6 +44,11 @@ class EntityRepository(CollectionRepository):
 
         return await self._get_one_scoped(project_id, entity_id, with_vectors=with_vectors)
 
+    async def count(self, project_id: str, *, filter_: qmodels.Filter | None = None) -> int:
+        """Count entities in one project."""
+
+        return await self._count_scoped(project_id, filter_=filter_)
+
     async def search_dense(
         self,
         project_id: str,

@@ -30,6 +30,7 @@ from .collections import (
     SourceRepository,
 )
 from .engine import QdrantEngine
+from .filters import build_filter, match_value
 from .models import (
     AddRecordPoint,
     EntityPoint,
@@ -561,6 +562,32 @@ class QdrantStore:
         """Count memories in one project."""
 
         return await self._memory.count(project_id, filter_=filter_)
+
+    async def count_entities(
+        self,
+        project_id: str,
+        *,
+        filter_: qmodels.Filter | None = None,
+    ) -> int:
+        """Count entities in one project."""
+
+        return await self._entity.count(project_id, filter_=filter_)
+
+    async def has_project_vectors(self, project_id: str) -> bool:
+        """Return whether the project already has materialized dense vectors."""
+
+        vectorized_filter = build_filter(must_not=[match_value("metadata.vector_pending", True)])
+        if (
+            self._cfg.project_collection_namespace_enabled
+            or await self._engine.collection_exists(self._cfg.memory_collection)
+        ) and await self.count_memories(project_id, filter_=vectorized_filter) > 0:
+            return True
+        if (
+            self._cfg.project_collection_namespace_enabled
+            or await self._engine.collection_exists(self._cfg.entity_collection)
+        ) and await self.count_entities(project_id, filter_=vectorized_filter) > 0:
+            return True
+        return False
 
     async def scroll_add_records(
         self,

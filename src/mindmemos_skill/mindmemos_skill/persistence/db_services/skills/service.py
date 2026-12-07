@@ -325,7 +325,15 @@ class SkillDataService:
                 created_at=version.created_at,
                 updated_at=version.created_at,
             )
-            await self.database.upsert(SKILLS_TABLE, [initial.model_dump()])
+            inserted_family = await self.database.upsert(SKILLS_TABLE, [initial.model_dump()])
+            if not inserted_family:
+                concurrent_family = await self.database.get(SKILLS_TABLE, key)
+                if (
+                    concurrent_family is None
+                    or concurrent_family["registration_source"] != LEGACY_SKILL_SOURCE
+                    or concurrent_family["is_deleted"]
+                ):
+                    raise ValueError("Destination legacy Skill family conflicts")
         mappings = [
             LegacySkillIdMapping(
                 project_id=version.project_id, kind="family", legacy_id=legacy_family_id, target_id=version.skill_id
@@ -355,11 +363,34 @@ class SkillDataService:
         project_id = _project_id_from_database(self.database)
         key = {"project_id": project_id, "skill_id": legacy_target_id(project_id, legacy_family_id, "sk-")}
         family = await self.database.get(SKILLS_TABLE, key)
-        if family is None or family["is_deleted"]:
-            return
+        if family is None:
+            now = utcnow()
+            tombstone = SkillRecord(
+                **key,
+                name=f"deleted-legacy-{legacy_family_id}",
+                registration_source=LEGACY_SKILL_SOURCE,
+                active_version_id=None,
+                created_at=now,
+                updated_at=now,
+                is_deleted=True,
+                deleted_at=now,
+            )
+            inserted = await self.database.upsert(SKILLS_TABLE, [tombstone.model_dump()])
+            if inserted:
+                return
+            family = await self.database.get(SKILLS_TABLE, key)
+            if family is None:
+                return
         if family["registration_source"] != LEGACY_SKILL_SOURCE:
             raise ValueError("Destination Skill family is not a legacy import")
-        await self.delete(SkillRecord.model_validate(family))
+        if family["is_deleted"]:
+            return
+        try:
+            await self.delete(SkillRecord.model_validate(family))
+        except SkillNotFoundError:
+            latest = await self.database.get(SKILLS_TABLE, key)
+            if latest is None or latest["registration_source"] != LEGACY_SKILL_SOURCE or not latest["is_deleted"]:
+                raise
 
     async def legacy_reference(self, kind: str, reference: str) -> str:
         """Translate an exact legacy ID within the active project."""

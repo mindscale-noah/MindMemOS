@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -336,3 +337,193 @@ async def test_provider_binding_create_cannot_overwrite_embedding_identity() -> 
         )
 
     assert exc_info.value.code == "provider_binding.immutable_embedding_config"
+
+
+class _MutableBindingStore:
+    def __init__(
+        self,
+        records: list[ProviderBindingRecord] | None = None,
+        *,
+        has_vectors: bool = False,
+        project_vector_size: int | None = None,
+    ) -> None:
+        self.records: dict[str, ProviderBindingRecord] = {r.binding_id: r for r in (records or [])}
+        self.has_vectors = has_vectors
+        self.project_vector_size = project_vector_size
+
+    async def get(self, project_id: str, binding_id: str) -> ProviderBindingRecord | None:
+        record = self.records.get(binding_id)
+        return record if record is not None and record.project_id == project_id else None
+
+    async def list_project_bindings(self, project_id: str) -> list[ProviderBindingRecord]:
+        return [record for record in self.records.values() if record.project_id == project_id]
+
+    async def upsert(self, record: ProviderBindingRecord) -> ProviderBindingRecord:
+        self.records[record.binding_id] = record
+        return record
+
+    async def has_project_vectors(self, project_id: str) -> bool:
+        return self.has_vectors
+
+    async def project_memory_vector_size(self, project_id: str) -> int | None:
+        return self.project_vector_size
+
+
+def _mock_global_embedder(monkeypatch, *, model: str | None, dimensions: int | None, qdrant_vector_size: int = 1024):
+    if model is None:
+        endpoints: list[dict[str, Any]] = []
+    else:
+        endpoints = [{"model": model, "dimensions": dimensions}]
+    cfg = SimpleNamespace(
+        embed_model_router=SimpleNamespace(endpoints=endpoints),
+        qdrant=SimpleNamespace(vector_size=qdrant_vector_size),
+    )
+    monkeypatch.setattr("mindmemos.provider_bindings.get_config", lambda: cfg)
+
+
+@pytest.mark.asyncio
+async def test_patch_chat_only_binding_allows_initial_embedding_on_empty_project(monkeypatch) -> None:
+    _mock_global_embedder(monkeypatch, model="openai/text-embedding-3-large", dimensions=1024)
+    scope = ProviderBindingScope()
+    binding_id = provider_binding_id("proj-1", scope)
+    chat_only = router_config()
+    chat_only.pop("embed_model_router")
+    store = _MutableBindingStore(
+        [ProviderBindingRecord(binding_id=binding_id, project_id="proj-1", scope=scope, routers=chat_only)],
+        has_vectors=False,
+    )
+    service = ProviderBindingService(store=store, enabled=True)
+
+    updated = await service.patch_binding(
+        project_id="proj-1",
+        binding_id=binding_id,
+        routers={"embed_model_router": router_config(embed_model="openai/qwen3-embedding-4b", dimensions=2560)["embed_model_router"]},
+        request_id="req-empty-patch",
+    )
+
+    assert updated["routers"]["embed_model_router"]["endpoints"][0]["model"] == "openai/qwen3-embedding-4b"
+
+
+@pytest.mark.asyncio
+async def test_patch_chat_only_binding_rejects_different_model_same_dimension_when_project_has_vectors(monkeypatch) -> None:
+    _mock_global_embedder(monkeypatch, model="openai/text-embedding-3-large", dimensions=1024)
+    scope = ProviderBindingScope()
+    binding_id = provider_binding_id("proj-1", scope)
+    chat_only = router_config()
+    chat_only.pop("embed_model_router")
+    store = _MutableBindingStore(
+        [ProviderBindingRecord(binding_id=binding_id, project_id="proj-1", scope=scope, routers=chat_only)],
+        has_vectors=True,
+        project_vector_size=1024,
+    )
+    service = ProviderBindingService(store=store, enabled=True)
+
+    with pytest.raises(BadRequestError) as exc_info:
+        await service.patch_binding(
+            project_id="proj-1",
+            binding_id=binding_id,
+            routers={"embed_model_router": router_config(embed_model="openai/other-1024-model", dimensions=1024)["embed_model_router"]},
+            request_id="req-switch-space",
+        )
+
+    assert exc_info.value.code == "provider_binding.immutable_embedding_config"
+
+
+@pytest.mark.asyncio
+async def test_patch_chat_only_binding_rejects_different_dimension_when_project_has_vectors(monkeypatch) -> None:
+    _mock_global_embedder(monkeypatch, model="openai/text-embedding-3-large", dimensions=1024)
+    scope = ProviderBindingScope()
+    binding_id = provider_binding_id("proj-1", scope)
+    chat_only = router_config()
+    chat_only.pop("embed_model_router")
+    store = _MutableBindingStore(
+        [ProviderBindingRecord(binding_id=binding_id, project_id="proj-1", scope=scope, routers=chat_only)],
+        has_vectors=True,
+        project_vector_size=1024,
+    )
+    service = ProviderBindingService(store=store, enabled=True)
+
+    with pytest.raises(BadRequestError) as exc_info:
+        await service.patch_binding(
+            project_id="proj-1",
+            binding_id=binding_id,
+            routers={"embed_model_router": router_config(embed_model="openai/text-embedding-3-large", dimensions=512)["embed_model_router"]},
+            request_id="req-switch-dim",
+        )
+
+    assert exc_info.value.code == "provider_binding.immutable_embedding_config"
+
+
+@pytest.mark.asyncio
+async def test_patch_chat_only_binding_allows_matching_effective_global_embedder_when_project_has_vectors(monkeypatch) -> None:
+    _mock_global_embedder(monkeypatch, model="openai/text-embedding-3-large", dimensions=None, qdrant_vector_size=1024)
+    scope = ProviderBindingScope()
+    binding_id = provider_binding_id("proj-1", scope)
+    chat_only = router_config()
+    chat_only.pop("embed_model_router")
+    store = _MutableBindingStore(
+        [ProviderBindingRecord(binding_id=binding_id, project_id="proj-1", scope=scope, routers=chat_only)],
+        has_vectors=True,
+        project_vector_size=1024,
+    )
+    service = ProviderBindingService(store=store, enabled=True)
+
+    updated = await service.patch_binding(
+        project_id="proj-1",
+        binding_id=binding_id,
+        routers={"embed_model_router": router_config(embed_model="openai/text-embedding-3-large", dimensions=1024)["embed_model_router"]},
+        request_id="req-same-model",
+    )
+
+    assert updated["routers"]["embed_model_router"]["endpoints"][0]["model"] == "openai/text-embedding-3-large"
+
+
+@pytest.mark.asyncio
+async def test_patch_chat_only_binding_fails_closed_when_project_has_vectors_and_global_unknown(monkeypatch) -> None:
+    _mock_global_embedder(monkeypatch, model=None, dimensions=None)
+    scope = ProviderBindingScope()
+    binding_id = provider_binding_id("proj-1", scope)
+    chat_only = router_config()
+    chat_only.pop("embed_model_router")
+    store = _MutableBindingStore(
+        [ProviderBindingRecord(binding_id=binding_id, project_id="proj-1", scope=scope, routers=chat_only)],
+        has_vectors=True,
+        project_vector_size=1024,
+    )
+    service = ProviderBindingService(store=store, enabled=True)
+
+    with pytest.raises(BadRequestError) as exc_info:
+        await service.patch_binding(
+            project_id="proj-1",
+            binding_id=binding_id,
+            routers={"embed_model_router": router_config(embed_model="openai/text-embedding-3-large", dimensions=1024)["embed_model_router"]},
+            request_id="req-unknown-baseline",
+        )
+
+    assert exc_info.value.code == "provider_binding.immutable_embedding_config"
+
+
+@pytest.mark.asyncio
+async def test_create_new_binding_checks_existing_project_vectors_against_global_embedder(monkeypatch) -> None:
+    _mock_global_embedder(monkeypatch, model="openai/text-embedding-3-large", dimensions=1024)
+    populated_store = _MutableBindingStore(has_vectors=True, project_vector_size=1024)
+    populated_service = ProviderBindingService(store=populated_store, enabled=True)
+
+    with pytest.raises(BadRequestError) as exc_info:
+        await populated_service.create_binding(
+            project_id="proj-1",
+            scope={},
+            routers=router_config(embed_model="openai/other-1024-model", dimensions=1024),
+            request_id="req-create-conflict",
+        )
+    assert exc_info.value.code == "provider_binding.immutable_embedding_config"
+
+    empty_store = _MutableBindingStore(has_vectors=False)
+    empty_service = ProviderBindingService(store=empty_store, enabled=True)
+    created = await empty_service.create_binding(
+        project_id="proj-2",
+        scope={},
+        routers=router_config(embed_model="openai/other-1024-model", dimensions=1024),
+        request_id="req-create-empty",
+    )
+    assert created["routers"]["embed_model_router"]["endpoints"][0]["model"] == "openai/other-1024-model"
