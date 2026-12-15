@@ -495,6 +495,17 @@ class EvolveRequest(SkillRequestBody):
         return self
 
 
+class TaskListRequest(SkillRequestBody):
+    """Discover project tasks; Skill filters match input versions."""
+
+    kind: str | None = Field(default=None, min_length=1)
+    skill_id: str | None = Field(default=None, min_length=1)
+    skill_version_id: str | None = Field(default=None, min_length=1)
+    status: list[Literal["queued", "running", "succeeded", "failed", "cancelled"]] | None = None
+    limit: int = Field(default=20, ge=1, le=100, strict=True)
+    cursor: str | None = Field(default=None, max_length=8192)
+
+
 class TaskShowRequest(SkillRequestBody):
     """Read one asynchronous business task."""
 

@@ -1,5 +1,7 @@
 """Process-local task execution without durable state."""
 
+from __future__ import annotations
+
 import asyncio
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -13,7 +15,17 @@ from ...logging.tracing import bind_tracer, get_tracer, log_failure
 from ...logging.typing import TaskLog
 from .base import TaskManager
 from .dispatcher import TaskDispatcher
-from .typing import EVOLVE_TASK, TaskHandler, TaskSnapshot, TaskSpec, TaskStatus
+from .typing import (
+    EVOLVE_TASK,
+    TaskHandler,
+    TaskListItem,
+    TaskListPage,
+    TaskListQuery,
+    TaskSnapshot,
+    TaskSpec,
+    TaskStatus,
+    task_input_versions,
+)
 
 if TYPE_CHECKING:
     from ...persistence.db_services.tasks.admission import ProjectTaskAdmission, TaskReservation
@@ -44,6 +56,7 @@ class LocalTaskManager(TaskManager):
         self._handler = handler
         self._snapshots: dict[str, TaskSnapshot] = {}
         self._logs: dict[str, list[TaskLog]] = {}
+        self._input_versions: dict[str, list[str]] = {}
         self._admission = admission
         self._reservations: dict[str, TaskReservation] = {}
         self._dispatcher = TaskDispatcher(self._run, max_concurrency=max_concurrency, max_buffered=max_buffered)
@@ -64,6 +77,7 @@ class LocalTaskManager(TaskManager):
         )
         self._snapshots[spec.task_id] = snapshot
         self._logs[spec.task_id] = []
+        self._input_versions[spec.task_id] = task_input_versions(spec.payload)
         try:
             if spec.kind == EVOLVE_TASK and self._admission is not None:
                 self._reservations[spec.task_id] = await self._admission.reserve(
@@ -74,6 +88,7 @@ class LocalTaskManager(TaskManager):
             await self._release(spec.task_id)
             del self._snapshots[spec.task_id]
             del self._logs[spec.task_id]
+            del self._input_versions[spec.task_id]
             raise
         return snapshot.model_copy(deep=True)
 
@@ -168,6 +183,29 @@ class LocalTaskManager(TaskManager):
         """Return a detached snapshot only for its owning project."""
         snapshot = self._snapshots.get(task_id)
         return snapshot.model_copy(deep=True) if snapshot is not None and snapshot.project_id == project_id else None
+
+    async def list(
+        self, project_id: str, query: TaskListQuery, *, version_ids: list[str] | None = None
+    ) -> TaskListPage:
+        """Filter before slicing; local history lasts for this process only."""
+        boundary = query.boundary(project_id)
+        items = []
+        for snapshot in self._snapshots.values():
+            versions = self._input_versions[snapshot.task_id]
+            if snapshot.project_id != project_id or (query.kind is not None and snapshot.kind != query.kind):
+                continue
+            if query.status is not None and snapshot.status not in query.status:
+                continue
+            if version_ids is not None and not set(version_ids).intersection(versions):
+                continue
+            if boundary is not None and (snapshot.accepted_at, snapshot.task_id) >= boundary:
+                continue
+            items.append(TaskListItem.from_snapshot(snapshot, versions))
+        items.sort(key=lambda item: (item.accepted_at, item.task_id), reverse=True)
+        page = items[: query.limit]
+        return TaskListPage(
+            items=page, next_cursor=query.next_cursor(project_id, page[-1]) if len(items) > query.limit else None
+        )
 
     async def logs(self, project_id: str, task_id: str, *, after: int = 0) -> list[TaskLog]:
         """Return captured task logs after the supplied sequence."""

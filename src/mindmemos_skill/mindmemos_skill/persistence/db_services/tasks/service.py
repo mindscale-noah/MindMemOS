@@ -1,12 +1,21 @@
 """Durable Skill task state on the service's existing database."""
 
+from __future__ import annotations
+
 from datetime import UTC, datetime
 from typing import Any
 
 from ....infra.database import Database
 from ....infra.database.scoped import ScopedDatabase
 from ....infra.database.typing import Filter
-from ....infra.task_manager.typing import TaskSpec, TaskStatus
+from ....infra.task_manager.typing import (
+    TaskListItem,
+    TaskListPage,
+    TaskListQuery,
+    TaskSpec,
+    TaskStatus,
+    task_input_versions,
+)
 from ....logging.typing import TaskLog
 from ...constants import SKILL_TASK_LOGS_TABLE, SKILL_TASKS_TABLE
 from .typing import TaskRecord
@@ -94,3 +103,53 @@ class TaskDataService:
         """
         rows = await self.database.select(SKILL_TASKS_TABLE, filters={"task_id": task_id}, limit=1)
         return TaskRecord.model_validate(rows[0]) if rows else None
+
+    async def list(
+        self, project_id: str, query: TaskListQuery, *, version_ids: list[str] | None = None
+    ) -> TaskListPage:
+        """Apply ownership, input membership and cursor predicates before LIMIT."""
+        base = [Filter(field="project_id", value=project_id)]
+        if query.kind is not None:
+            base.append(Filter(field="kind", value=query.kind))
+        if query.status is not None:
+            base.append(Filter(field="status", op="in", value=query.status))
+        if version_ids is not None:
+            if not version_ids:
+                query.boundary(project_id)
+                return TaskListPage(items=[])
+            base.append(
+                Filter(
+                    field="payload", op="json_array_any", json_path=("request", "skill_version_ids"), value=version_ids
+                )
+            )
+        boundary = query.boundary(project_id)
+        limit = query.limit + 1
+        if boundary is None:
+            rows = await self.database.select(
+                SKILL_TASKS_TABLE, filters=base, order_by=["-created_at", "-task_id"], limit=limit
+            )
+        else:
+            at, task_id = boundary
+            rows = await self.database.select(
+                SKILL_TASKS_TABLE,
+                filters=base + [Filter(field="created_at", value=at), Filter(field="task_id", op="lt", value=task_id)],
+                order_by=["-task_id"],
+                limit=limit,
+            )
+            if len(rows) < limit:
+                rows.extend(
+                    await self.database.select(
+                        SKILL_TASKS_TABLE,
+                        filters=base + [Filter(field="created_at", op="lt", value=at)],
+                        order_by=["-created_at", "-task_id"],
+                        limit=limit - len(rows),
+                    )
+                )
+        items = [
+            TaskListItem.from_snapshot(TaskRecord.model_validate(row).snapshot(), task_input_versions(row["payload"]))
+            for row in rows
+        ]
+        page = items[: query.limit]
+        return TaskListPage(
+            items=page, next_cursor=query.next_cursor(project_id, page[-1]) if len(items) > query.limit else None
+        )

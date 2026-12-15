@@ -28,6 +28,7 @@ from .typing import (
     SkillData,
     SkillRequestBody,
     SkillResolveRequest,
+    TaskListRequest,
     TaskProgressRequest,
     TaskShowRequest,
     TrainingRequest,
@@ -379,6 +380,10 @@ class SkillClient:
             Accepted task data when the pipeline is available.
         """
         return self._post(SkillRoute.EVOLVE, request)
+
+    def list_tasks(self, request: TaskListRequest) -> SkillData:
+        """List project tasks with optional Skill, status and cursor filters."""
+        return self._post(SkillRoute.TASK_LIST, request)
 
     def show_task(self, request: TaskShowRequest) -> SkillData:
         """Read one asynchronous Skill task.
