@@ -52,7 +52,7 @@
 ## 📰 News
 
 - **2026-11-09** — We officially released **MindMemOS-Skill**. It is an independently deployable service for managing Skill versions, training and evolving Skills, building Skill graphs, and recommending the best Skill combinations. [Quick start](#1-create-an-account-and-an-api-key)
-- **2026-10-31**: Multimodal memory is here — `memory.add` / `memory.search` accept images (originals stored in S3-compatible object storage / MinIO, indexed by multimodal embeddings), with `enhanced` mode adding VLM visual-fact extraction and multimodal agent retrieval. Benchmark results and the run guide: the [multimodal section](docs/evaluation/memory_evaluation.md#multimodal-memory-evaluation) of the evaluation guide.
+- **2026-10-31**: We released the multimodal mode of MindMemOS — it significantly outperforms multiple strong baselines on the MemEye and Mem-Gallery benchmarks. Full comparison in the multimodal benchmark section below.
 - **2026-08-18**: We released the [DeepSeek Harness Plugin](https://www.npmjs.com/package/@mindmemos/deepseek-harness-plugin), letting DeepSeek Harness (dsh) agents automatically recall and write MindMemOS memories.
 - **2026-08-14**: We released the [MindMemOS 1.0 technical report](https://arxiv.org/abs/2608.12428), *MindMemOS: A Portable and Self-Evolving Memory Operating Layer for AI Agents*.
 - **2026-07-17**: MindMemOS integrated with [LLM4AD_NEXT](https://github.com/Optima-CityU/LLM4AD_Next), providing searchable long-term memory for algorithm design tasks and enabling the accumulation and reuse of cross-task experience, domain knowledge, and constraints.
@@ -205,6 +205,13 @@ openclaw skills list
 
 The plugin recalls from **Memory** before the model runs and writes completed conversations back. OpenClaw lists the bundled `mindmemos-cli` guide in its Skill catalog. The agent can use the guide to find and load remote Skills. The plugin sends execution trajectories to **Skill** and links the exact versions it detects. See the [OpenClaw guide](skills/mindmemos-cli/references/openclaw-plugin.md).
 
+- **Write permission (required)**: the plugin's `agent_end` write hook needs `allowConversationAccess`; otherwise everything looks fine, but memories are never actually stored after a turn:
+  ```bash
+  openclaw config set plugins.entries.mindmemos-memory.hooks.allowConversationAccess true
+  openclaw gateway restart
+  ```
+- **`cli` PATH**: an OpenClaw process launched from the GUI does not inherit your terminal PATH. Set `cli` to the absolute path of `mindmemos` (e.g. the output of `which mindmemos`), or the logs will report `ENOENT`. `cli` must be a single executable — a multi-word value such as `uv run mindmemos` does not work; point it at an executable wrapper script if you need one.
+
 ### 5. Connect DeepSeek Harness
 
 Use a dsh profile with the `agents` and `skills` services. Build from the repository root.
@@ -314,7 +321,7 @@ FactConsolidation scores are the mean Substring Exact Match across four context 
 
 [MemEye](https://huggingface.co/datasets/MemEyeBench/MemEye) has 742 questions across 8 tasks. It scores multiple-choice answers by exact match (EM) and open-ended answers by BLEU-1 (B-1) and LLM Judge, with macro averages across tasks. [Mem-Gallery](https://huggingface.co/datasets/Ethan-Bei/Mem-Gallery) has 1,711 open-ended questions across 20 tasks. It reports token-level F1, BLEU-1, and LLM Judge, with micro averages across questions.
 
-The table reports results from upstream `main`. All methods used `gpt-4.1-mini` to answer. MindMemOS used `vanilla` and local SigLIP2 (`siglip2-base-patch16-384`), averaged over two runs in October 2026. The baselines come from a paper under double-blind review and average three runs with the same answer model. **Compare Judge scores within each group.** MindMemOS used `gpt-4.1-mini` as judge, while the baselines used `GPT-5.4-mini`.
+The table reports results from upstream `main`. All methods used `gpt-4.1-mini` to answer. MindMemOS used `vanilla` and local SigLIP2 (`siglip2-base-patch16-384`), averaged over two runs in October 2026. The baselines come from the team’s MHG research ([arXiv:2610.29995](https://arxiv.org/abs/2610.29995)) and average three runs with the same answer model. **Compare Judge scores within each group.** MindMemOS used `gpt-4.1-mini` as judge, while the baselines used `GPT-5.4-mini`.
 
 | Method | MemEye EM | MemEye B-1 | MemEye Judge | Mem-Gallery F1 | Mem-Gallery B-1 | Mem-Gallery Judge |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -332,6 +339,25 @@ The table reports results from upstream `main`. All methods used `gpt-4.1-mini` 
 | MindMemOS enhanced_agentic (multimodal agentic retrieval) | 65.89 | 27.09 | 53.30 | 57.06 | 50.45 | 89.14 |
 
 `enhanced_agentic` enables `search_strategy: agentic` in `enhanced` mode. [Reproduction guide](docs/evaluation/memory_evaluation.md#multimodal-memory-evaluation) · [Upstream results](https://github.com/mindscale-noah/MindMemOS/blob/f2d6c3b2e1639e0aab666203791365d295894b52/README.md#L418-L437)
+
+- **Text-only** (`mode: off`): plain vanilla without images, as the control.
+- **MM basic** (`mode: basic`): stores the original images and recalls them by similarity to the query with a multimodal embedding, appended after the text results; no extra LLM calls on add or search.
+- **MM enhanced** (`mode: enhanced`): on add, a VLM extracts a description and visual facts for every image; on search, the relevant visual facts and the evidence images linked to the recalled facts are returned as well.
+- **MM enhanced + agentic**: enhanced with `search_strategy: agentic` — a multimodal agent searches over several rounds and views images before submitting the evidence.
+
+Setup: `vanilla` algorithm; every row answers with `gpt-4.1-mini`; image embeddings local SigLIP2 (`siglip2-base-patch16-384`). The baseline rows are reproductions under identical conditions (mean of 3 runs; source: our team's MHG research, [arXiv:2610.29995](https://arxiv.org/abs/2610.29995)); the four MindMemOS rows are this repository's implementation (mean of 2 runs, 2026-10). Judge models differ between the groups (`gpt-4.1-mini` here vs `GPT-5.4-mini` for the baselines), so compare Judge scores within a group, not across. Step-by-step run guide: the [multimodal section](docs/evaluation/memory_evaluation.md#multimodal-memory-evaluation) of the evaluation guide.
+
+### 🧠 Skill Self-Evolution: SpreadsheetBench-Verified
+
+- **Benchmark**: [SpreadsheetBench-Verified](https://huggingface.co/datasets/KAKA22/SpreadsheetBench/blob/main/spreadsheetbench_verified_400.tar.gz), a 400-task verified subset of SpreadsheetBench covering diverse real-world spreadsheet operations.
+
+| Method | Success Rate | Time / Task (s) | Agent Tokens | Evolve Tokens |
+| :----- | :----------: | :-------------: | :----------: | :-----------: |
+| No-skill | 51.3% ± 0.8% | 11.227 | 10.4M | - |
+| Init-skill | 48.0% ± 1.4% | 15.350 | 16.9M | - |
+| **MindMemOS-MindEvolve-Unsup.** | **55.3% ± 0.9%** | 15.470 | 27.3M | 5.8M |
+| **MindMemOS-MindEvolve-Sup.** | **57.2% ± 2.4%** | 15.631 | 25.2M | 5.5M |
+
 
 ### 🛠️ Skill Benchmarks
 
@@ -478,27 +504,6 @@ uv run --no-sync mindmemos-eval skill evaluate train --algo skill-forest \
 | Manage Skills or integrate a custom Python environment | [Skill CLI](docs/cli/instruction.md#skill-commands) · [Skill service](src/mindmemos_skill/README.md) |
 | Start and connect the local web workbench | [UI deployment](docs/deploy/instruction.md#2-deploy-the-ui) |
 | Download datasets and reproduce Memory or Skill evaluations | [Memory evaluation](docs/evaluation/memory_evaluation.md) · [Skill evaluation](docs/evaluation/skill_evaluation.md) |
-
-### 🖼️ Multimodal Memory: MemEye & Mem-Gallery
-
-- **Benchmarks**: [MemEye](https://huggingface.co/datasets/MemEyeBench/MemEye) (8 tasks, 742 questions — multi-turn dialogs interleaving images; EM on MCQ, BLEU-1 and LLM-Judge on open questions, macro-averaged over tasks) and [Mem-Gallery](https://huggingface.co/datasets/Ethan-Bei/Mem-Gallery) (20 tasks, 1,711 open questions; token-level F1, BLEU-1 and LLM-Judge, micro-averaged over questions).
-
-| Method | MemEye EM | MemEye B-1 | MemEye Judge | Mem-Gallery F1 | Mem-Gallery B-1 | Mem-Gallery Judge |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
-| MemoryOS | 45.75 | 13.12 | 34.91 | 43.09 | 37.76 | 64.64 |
-| A-MEM | 49.73 | 21.11 | 38.27 | 44.08 | 38.37 | 64.35 |
-| SimpleMem | 50.34 | 9.42 | 42.59 | 34.73 | 28.90 | 58.33 |
-| HyperMem | 47.82 | 19.64 | 36.43 | 44.57 | 33.42 | 66.76 |
-| M2A | 52.31 | 6.31 | 44.50 | 15.04 | 10.28 | 51.81 |
-| MMA | 50.96 | 16.32 | 43.81 | 26.99 | 20.60 | 60.87 |
-| SRAG | 58.36 | 31.48 | 50.54 | 41.07 | 35.03 | 67.06 |
-| UniversalRAG | 60.49 | 11.23 | 52.61 | 48.36 | 41.90 | 70.63 |
-| MindMemOS b0 (text-only baseline) | 43.03 | 20.32 | 26.26 | 38.72 | 32.59 | 70.68 |
-| MindMemOS b1 (image-similarity retrieval) | 59.77 | 27.02 | 47.80 | 54.73 | 47.75 | 85.06 |
-| MindMemOS enhanced (VLM visual facts) | 63.45 | 25.49 | 50.80 | 55.66 | 48.98 | 87.06 |
-| MindMemOS enhanced_agentic (multimodal agent) | **65.89** | 27.09 | **53.30** | **57.06** | **50.45** | **89.14** |
-
-Setup: `vanilla` algorithm; every row answers with `gpt-4.1-mini`; image embeddings local SigLIP2 (`siglip2-base-patch16-384`). The baseline rows are reproductions under identical conditions (mean of 3 runs; source: a paper under double-blind review, not linked yet); the four MindMemOS rows are this repository's implementation (mean of 2 runs, 2026-10). `enhanced_agentic` is not a fourth mode — it is `enhanced` with `search_strategy: agentic` (multimodal agent retrieval). Judge models differ between the groups (`gpt-4.1-mini` here vs `GPT-5.4-mini` for the baselines), so compare Judge scores within a group, not across. Step-by-step run guide: the [multimodal section](docs/evaluation/memory_evaluation.md#multimodal-memory-evaluation) of the evaluation guide.
 
 ## 🗺️ Coming Features
 
