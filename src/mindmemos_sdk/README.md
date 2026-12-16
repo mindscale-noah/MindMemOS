@@ -266,6 +266,36 @@ asyncio.run(main())
 Skill 客户端直接返回服务响应中的 `data` 字典。服务端未启用的算法接口会返回相应 API 错误；
 `MindMemOSClient.skills` 默认不自动重试 Skill 请求，避免网络中断时重复提交写操作。
 
+### 查询任务列表
+
+不知道 `task_id` 时，用 `list_tasks` 查看当前认证项目的历史后台任务：
+
+```python
+from mindmemos_sdk.skills import TaskListRequest
+
+page = client.skills.list_tasks(
+    TaskListRequest(kind="skill.evolve", skill_id="sk-a", status=["failed"], limit=20)
+)
+for item in page["items"]:
+    print(item["task_id"], item["status"])
+if page["next_cursor"] is not None:
+    page = client.skills.list_tasks(
+        TaskListRequest(kind="skill.evolve", skill_id="sk-a", status=["failed"], limit=20, cursor=page["next_cursor"])
+    )
+```
+
+所有筛选字段均可省略，项目由认证身份决定，不能在请求中指定。`limit` 默认 20，范围 1–100。
+`skill_id` 匹配以该家族任一版本作为输入的任务，`skill_version_id` 匹配精确输入版本，
+同时传入时版本必须属于该家族；Skill 或版本不存在、不可见时返回 404。`status=[]` 返回空列表。
+
+结果按提交时间倒序排列。翻页时原样传回 `next_cursor`，并保持其他筛选条件不变，否则服务端拒绝该游标。
+列表是实时数据：翻页期间任务状态变化会影响后续页的状态筛选结果。
+列表项包含 `task_id`、`kind`、`status`、`input_skill_version_ids`、`attempt`、`accepted_at`、
+`started_at`、`finished_at` 和 `error_type`，不含任务结果和请求配置；
+用 `show_task` 读取详情，用 `task_progress` 读取日志。
+Local 模式只保存当前进程内的任务；Kafka 模式从数据库查询，服务重启前的任务仍可列出。
+异步客户端 `AsyncSkillClient.list_tasks` 使用同一请求类型。
+
 ### 统一上报执行轨迹
 
 ```python

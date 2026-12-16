@@ -42,6 +42,7 @@ class SkillRoute(StrEnum):
     TRAJECTORY_ANALYZE = "algos/analyze/trajectory"
     EVALUATIONS_QUERY = "algos/evaluations/query"
     EVOLVE = "algos/evolve"
+    TASK_LIST = "tasks/list"
     TASK_SHOW = "tasks/show"
     TRAIN = "algos/train"
     TASK_PROGRESS = "tasks/progress"

@@ -234,6 +234,30 @@ class SkillDataService:
             return None
         return Skill.from_snapshot(record.snapshot())
 
+    async def version_ids(self, skill_id: str) -> list[str]:
+        """Read exact family input identities in one scoped query, without loading content."""
+        rows = await self.database.select(
+            SKILL_VERSIONS_TABLE, filters={"skill_id": skill_id}, fields=["version_id"], limit=None
+        )
+        return [row["version_id"] for row in rows]
+
+    async def legacy_ids(self, kind: str, target_ids: Sequence[str]) -> list[str]:
+        """Read legacy identities that map to any canonical target in the active project."""
+        if not target_ids:
+            return []
+        project_id = _project_id_from_database(self.database)
+        rows = await self.database.select(
+            LEGACY_SKILL_ID_MAP,
+            filters=[
+                Filter(field="project_id", value=project_id),
+                Filter(field="kind", value=kind),
+                Filter(field="target_id", op="in", value=list(target_ids)),
+            ],
+            fields=["legacy_id"],
+            limit=None,
+        )
+        return [row["legacy_id"] for row in rows]
+
     async def list_versions(
         self, skill_id: str, *, limit: int | None = None, offset: int = 0
     ) -> list[SkillVersionRecord]:

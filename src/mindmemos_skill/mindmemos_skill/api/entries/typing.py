@@ -16,6 +16,7 @@ from pydantic import (
 
 from ...config.config import FastAPIConfig
 from ...envs.config import EnvironmentConfig
+from ...infra.task_manager.typing import TaskListQuery
 from ..auth import Nonempty, SkillHttpIdentity
 from ..base import MindMemOSSkill
 from ..typing import SkillHistoryCursor, StructuredSkillInfo, TrainingSplit, TrajectoryReportPayload
@@ -480,6 +481,10 @@ class AddGraphMembersHttpRequest(GraphMembersHttpRequest):
 
 class RemoveGraphMembersHttpRequest(GraphMembersHttpRequest):
     """Remove graph members without deleting canonical Skill versions."""
+
+
+class TaskListHttpRequest(TaskListQuery):
+    """List tasks without accepting a client-selected project identity."""
 
 
 class TaskShowHttpRequest(HttpRequest):

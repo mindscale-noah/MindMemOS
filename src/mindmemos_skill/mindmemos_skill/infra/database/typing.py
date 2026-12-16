@@ -90,8 +90,11 @@ class Filter(BaseModel):
     field: str
     """Registered column name."""
 
-    op: Literal["eq", "ne", "gt", "ge", "lt", "le", "in", "is_null", "not_null", "starts_with"] = "eq"
+    op: Literal["eq", "ne", "gt", "ge", "lt", "le", "in", "is_null", "not_null", "starts_with", "json_array_any"] = "eq"
     """Comparison operator."""
+
+    json_path: tuple[str, ...] = ()
+    """Object keys leading to a JSON array; used only by json_array_any."""
 
     value: Any = None
     """Comparison operand; omitted for null checks."""

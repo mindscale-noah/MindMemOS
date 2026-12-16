@@ -3,10 +3,45 @@
 from collections.abc import Mapping
 
 from pydantic import JsonValue, TypeAdapter, ValidationError
-from sqlalchemy import JSON, and_, true
+from sqlalchemy import JSON, Boolean, and_, cast, exists, false, func, literal, or_, select, true
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.functions import FunctionElement
 
 from .typing import Filter, TableSpec
 from .vector import Vector
+
+
+class JsonArrayAny(FunctionElement):
+    """Bound JSON-array string membership on supported SQL backends."""
+
+    type = Boolean()
+    inherit_cache = False
+
+    def __init__(self, column, path, values):
+        super().__init__(column)
+        self.path = path
+        self.values = values
+
+
+@compiles(JsonArrayAny, "sqlite")
+def _sqlite_json_array_any(element, compiler, **kw):
+    column = list(element.clauses)[0]
+    path = "$" + "".join(f'."{key}"' for key in element.path)
+    rows = func.json_each(column, literal(path)).table_valued("value")
+    expression = exists(select(1).select_from(rows).where(rows.c.value.in_(element.values)))
+    return compiler.process(expression, **kw)
+
+
+@compiles(JsonArrayAny, "postgresql")
+def _postgres_json_array_any(element, compiler, **kw):
+    column = list(element.clauses)[0]
+    for key in element.path:
+        column = column[key]
+    expression = (
+        or_(*(cast(column, JSONB).contains([value]) for value in element.values)) if element.values else false()
+    )
+    return compiler.process(expression.self_group(), **kw)
 
 
 def validate_record(spec: TableSpec, record: dict, *, partial: bool = False) -> dict:
@@ -134,6 +169,17 @@ def filter_clause(spec: TableSpec, filters=None):
             prefix = TypeAdapter(str).validate_python(condition.value, strict=True)
             expressions.append(column.startswith(prefix, autoescape=True))
             continue
+        if condition.op == "json_array_any":
+            if not isinstance(column.type, JSON) or not condition.json_path:
+                raise ValueError("JSON array membership requires a JSON column and object path")
+            if any(not key or not key.replace("_", "").isalnum() for key in condition.json_path):
+                raise ValueError("Invalid JSON object path")
+            if not isinstance(condition.value, (list, tuple)) or any(not isinstance(v, str) for v in condition.value):
+                raise ValueError("JSON array membership requires string operands")
+            expressions.append(JsonArrayAny(column, condition.json_path, condition.value))
+            continue
+        if condition.json_path:
+            raise ValueError("json_path is only supported for JSON array membership")
         adapter = TypeAdapter(column.type.python_type)
         value = condition.value
         if condition.op == "in":

@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from ..infra.task_manager import TaskSnapshot
+from ..infra.task_manager.typing import TaskListPage, TaskListQuery
 from ..logging.typing import TaskLog
 from ..persistence import (
     EvaluationRecord,
@@ -293,6 +294,10 @@ class MindMemOSSkill(ABC):
         Returns:
             Accepted task state.
         """
+        raise NotImplementedError
+
+    async def list_tasks(self, project_id: str | None, query: TaskListQuery) -> TaskListPage:
+        """List project-owned task metadata using stable cursor pagination."""
         raise NotImplementedError
 
     async def task_status(self, project_id: str | None, task_id: str) -> TaskSnapshot | None:
