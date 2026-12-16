@@ -108,14 +108,24 @@ async def test_task_list_scope_filters_and_stable_cursor(tmp_path, durable):
             clause = filter_clause(
                 spec,
                 [
+                    Filter(field="project_id", value="p1"),
+                    Filter(field="kind", value="skill.evolve"),
+                    Filter(field="status", op="in", value=["queued"]),
                     Filter(
-                        field="payload", op="json_array_any", json_path=("request", "skill_version_ids"), value=["v1"]
-                    )
+                        field="payload",
+                        op="json_array_any",
+                        json_path=("request", "skill_version_ids"),
+                        value=["v1", "v2"],
+                    ),
                 ],
             )
             compiled = clause.compile(dialect=postgresql.dialect())
-            assert "@>" in str(compiled)
+            sql = str(compiled)
+            assert "status IN" in sql
+            assert " AND (" in sql
+            assert " OR " in sql
             assert ["v1"] in compiled.params.values()  # bound values, not SQL interpolation
+            assert ["v2"] in compiled.params.values()
     finally:
         gate.set()
         await manager.close()

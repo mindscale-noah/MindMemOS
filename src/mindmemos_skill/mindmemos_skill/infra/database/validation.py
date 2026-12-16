@@ -41,7 +41,7 @@ def _postgres_json_array_any(element, compiler, **kw):
     expression = (
         or_(*(cast(column, JSONB).contains([value]) for value in element.values)) if element.values else false()
     )
-    return compiler.process(expression, **kw)
+    return compiler.process(expression.self_group(), **kw)
 
 
 def validate_record(spec: TableSpec, record: dict, *, partial: bool = False) -> dict:
