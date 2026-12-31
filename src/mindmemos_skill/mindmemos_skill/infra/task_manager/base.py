@@ -1,9 +1,11 @@
 """Common task-manager contract for local and durable execution."""
 
+from __future__ import annotations
+
 from abc import ABC, abstractmethod
 
 from ...logging.typing import TaskLog
-from .typing import TaskSnapshot, TaskSpec
+from .typing import TaskListPage, TaskListQuery, TaskSnapshot, TaskSpec
 
 
 class TaskManager(ABC):
@@ -16,6 +18,12 @@ class TaskManager(ABC):
     @abstractmethod
     async def get(self, project_id: str, task_id: str) -> TaskSnapshot | None:
         """Read a project-owned task or return None."""
+
+    @abstractmethod
+    async def list(
+        self, project_id: str, query: TaskListQuery, *, version_ids: list[str] | None = None
+    ) -> TaskListPage:
+        """List authorized task metadata with optional exact input membership."""
 
     @abstractmethod
     async def logs(self, project_id: str, task_id: str, *, after: int = 0) -> list[TaskLog]:

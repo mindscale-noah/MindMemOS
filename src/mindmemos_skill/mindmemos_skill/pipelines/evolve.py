@@ -64,6 +64,16 @@ class EvolutionPipeline(Pipeline[ConfigT], ABC):
         owners = {version.skill_id for version in versions}
         if len(owners) != len(versions):
             raise ValueError("Evolution accepts at most one version per Skill family")
-        if request.editable_skills is not None and not set(request.editable_skills) <= owners:
+        editable_skills = (
+            [await self.persistence.skills.legacy_reference("family", item) for item in request.editable_skills]
+            if request.editable_skills is not None
+            else None
+        )
+        if editable_skills is not None and not set(editable_skills) <= owners:
             raise ValueError("Editable Skill IDs must belong to the input collection")
-        return request
+        return request.model_copy(
+            update={
+                "skill_version_ids": [version.version_id for version in versions],
+                "editable_skills": editable_skills,
+            }
+        )

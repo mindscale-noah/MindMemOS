@@ -302,6 +302,7 @@ The standalone HTTP service uses `POST /v1/skills/*`. For a direct SDK connectio
 Algorithm availability depends on the deployment configuration. Trajectory reporting supports retries with a stable `event_id` in the JSON body.
 Python callers can use `run_training()` to await a result or `submit_training()` to submit a task.
 The HTTP training route submits a background task when a task manager is configured.
+`POST /v1/skills/tasks/list` lists the authenticated project's historical tasks with optional kind, Skill, status and cursor filters. It requires `skill:read`; use `tasks/show` for task details and `tasks/progress` for logs.
 The HTTP entry point initializes missing tables; create_app(service) itself does not.
 
 Use the repository Makefile to override the HTTP configuration or address:

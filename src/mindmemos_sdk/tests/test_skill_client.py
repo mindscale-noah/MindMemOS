@@ -31,6 +31,7 @@ from mindmemos_sdk.skills import (
     SkillClient,
     SkillResolveRequest,
     StructuredSkillInfo,
+    TaskListRequest,
     TaskProgressRequest,
     TaskShowRequest,
     TrainingRequest,
@@ -47,6 +48,12 @@ from mindmemos_sdk.skills.core import SkillRoute
 from mindmemos_sdk.transport import AsyncHttpTransport, HttpTransport
 
 REQUESTS = [
+    (
+        SkillClient.list_tasks,
+        AsyncSkillClient.list_tasks,
+        TaskListRequest(skill_id="skill-1", status=["succeeded"]),
+        "tasks/list",
+    ),
     (
         SkillClient.analyze_skill,
         AsyncSkillClient.analyze_skill,

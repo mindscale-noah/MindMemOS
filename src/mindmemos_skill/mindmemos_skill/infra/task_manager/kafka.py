@@ -1,5 +1,7 @@
 """Kafka notifications for durable tasks stored in the existing database."""
 
+from __future__ import annotations
+
 import asyncio
 import json
 from collections.abc import Awaitable
@@ -16,7 +18,7 @@ from ...logging.tracing import bind_tracer, get_tracer, log_failure
 from ...logging.typing import TaskLog
 from .base import TaskManager
 from .dispatcher import TaskDispatcher
-from .typing import TaskHandler, TaskSnapshot, TaskSpec
+from .typing import TaskHandler, TaskListPage, TaskListQuery, TaskSnapshot, TaskSpec
 
 logger = get_logger(__name__)
 ENQUEUE_TIMEOUT_SECONDS = 0.5
@@ -256,6 +258,14 @@ class KafkaTaskManager(TaskManager):
         """Read a task from the existing project-owned database."""
         record = await self._store.scoped(Scope(fields={"project_id": project_id})).get(task_id)
         return record.snapshot() if record is not None else None
+
+    async def list(
+        self, project_id: str, query: TaskListQuery, *, version_ids: list[str] | None = None
+    ) -> TaskListPage:
+        """Read durable history through a project-bound repository."""
+        return await self._store.scoped(Scope(fields={"project_id": project_id})).list(
+            project_id, query, version_ids=version_ids
+        )
 
     async def logs(self, project_id: str, task_id: str, *, after: int = 0) -> list[TaskLog]:
         """Read correlated task logs committed to the existing database."""

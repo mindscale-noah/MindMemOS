@@ -19,7 +19,14 @@ from ..infra.database import Database, Scope
 from ..infra.model_access.platform import PlatformModelGateway, bind_platform_models
 from ..infra.observability import OpenTelemetryRecorder
 from ..infra.task_manager import TaskManager, TaskSnapshot, TaskSpec
-from ..infra.task_manager.typing import EVOLVE_TASK, GRAPH_BUILD_TASK, JUDGE_TASK, TaskStatus
+from ..infra.task_manager.typing import (
+    EVOLVE_TASK,
+    GRAPH_BUILD_TASK,
+    JUDGE_TASK,
+    TaskListPage,
+    TaskListQuery,
+    TaskStatus,
+)
 from ..logging import get_logger, log_context, stage, traced
 from ..logging.context import _context
 from ..logging.tracing import bind_tracer
@@ -538,6 +545,31 @@ class SkillService(MindMemOSSkill):
             },
         )
         return await self._task_manager.submit(spec)
+
+    @_service_call
+    async def list_tasks(self, project_id: str | None, query: TaskListQuery) -> TaskListPage:
+        """Resolve visible Skill inputs and list only authorized project tasks."""
+        if self._task_manager is None:
+            raise NotImplementedError("Asynchronous Skill tasks are not configured")
+        scope = await self._authorized_scope(project_id)
+        project_id = scope.require("project_id")
+        query.boundary(project_id)
+        version_ids = None
+        if query.skill_id is not None or query.skill_version_id is not None:
+            if self._persistence is None:
+                raise NotImplementedError("Repository persistence is not configured")
+            with self._persistence.session(scope) as session:
+                family = await session.skills.resolve_family(query.skill_id) if query.skill_id is not None else None
+                if query.skill_version_id is not None:
+                    if family is not None:
+                        version = await session.skills.version(family, query.skill_version_id)
+                    else:
+                        version = await session.skills.get(query.skill_version_id)
+                    version_ids = [version.version_id]
+                else:
+                    version_ids = await session.skills.version_ids(family.skill_id)
+                version_ids.extend(await session.skills.legacy_ids("version", version_ids))
+        return await self._task_manager.list(project_id, query, version_ids=version_ids)
 
     @_service_call
     async def task_status(self, project_id: str | None, task_id: str) -> TaskSnapshot | None:

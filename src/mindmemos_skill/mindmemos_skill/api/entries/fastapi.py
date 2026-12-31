@@ -90,6 +90,7 @@ from .typing import (
     ShowHttpRequest,
     SkillAnalyzeHttpRequest,
     SkillResolveHttpRequest,
+    TaskListHttpRequest,
     TaskShowHttpRequest,
     TrainingHttpRequest,
     TrajectoryAnalyzeHttpRequest,
@@ -1112,6 +1113,17 @@ def create_app(
         except (NotImplementedError, ValueError) as exc:
             raise SkillHttpError(422, "pipeline_unavailable", str(exc)) from exc
         return envelope(request, snapshot, status_code=202)
+
+    @app.post("/v1/skills/tasks/list")
+    async def list_tasks(
+        request: Request, body: TaskListHttpRequest, identity: SkillHttpIdentity = Depends(require("skill:read"))
+    ):
+        """Discover project tasks without prior knowledge of their task IDs."""
+        try:
+            page = await service.list_tasks(identity.project_id, body)
+        except NotImplementedError as exc:
+            raise SkillHttpError(501, "task_api_unavailable", "Skill task storage is not configured") from exc
+        return envelope(request, page)
 
     @app.post("/v1/skills/tasks/show")
     async def show_task(
