@@ -21,10 +21,8 @@ class EntityRepository(CollectionRepository):
 
         by_collection: dict[str, list[EntityPoint]] = {}
         for point in points:
-            project_id = str(point.payload.get("project_id") or "")
             vector_size = len(point.vector or []) or point.semantic_dimension or self._cfg.vector_size
             collection = await self._ensure_project_vector_collection(
-                project_id,
                 vector_size=vector_size,
                 enable_sparse=True,
                 payload_indexes=list(ENTITY_PAYLOAD_INDEX_SCHEMA),
@@ -45,6 +43,11 @@ class EntityRepository(CollectionRepository):
         """Retrieve one entity by project and id."""
 
         return await self._get_one_scoped(project_id, entity_id, with_vectors=with_vectors)
+
+    async def count(self, project_id: str, *, filter_: qmodels.Filter | None = None) -> int:
+        """Count entities in one project."""
+
+        return await self._count_scoped(project_id, filter_=filter_)
 
     async def search_dense(
         self,

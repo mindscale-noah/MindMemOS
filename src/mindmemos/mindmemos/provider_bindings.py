@@ -126,6 +126,11 @@ class QdrantProviderBindingStore:
 
         return await self._clients.qdrant.project_memory_vector_size(project_id)
 
+    async def has_project_vectors(self, project_id: str) -> bool:
+        """Return whether the project already has materialized dense vectors."""
+
+        return await self._clients.qdrant.has_project_vectors(project_id)
+
 
 class ProviderBindingService:
     """Management facade for dynamic provider bindings."""
@@ -152,15 +157,14 @@ class ProviderBindingService:
             routers=deepcopy(routers),
         )
         existing = await self._store.get(project_id, binding_id)
-        if existing is not None:
-            validate_provider_binding_patch(
-                existing.routers,
-                record.routers,
-                project_id=project_id,
-                binding_id=binding_id,
-                scope=binding_scope,
-                request_id=request_id,
-            )
+        await self._validate_embedding_transition(
+            old_routers=existing.routers if existing is not None else {},
+            new_routers=record.routers,
+            project_id=project_id,
+            binding_id=binding_id,
+            scope=binding_scope,
+            request_id=request_id,
+        )
         stored = await self._store.upsert(record)
         return stored.model_dump(mode="json")
 
@@ -177,9 +181,9 @@ class ProviderBindingService:
         if existing is None:
             raise BadRequestError("provider binding not found", code="provider_binding.not_found", status_code=404)
         merged = _deep_merge(existing.routers, routers)
-        validate_provider_binding_patch(
-            existing.routers,
-            merged,
+        await self._validate_embedding_transition(
+            old_routers=existing.routers,
+            new_routers=merged,
             project_id=project_id,
             binding_id=binding_id,
             scope=existing.scope,
@@ -187,6 +191,59 @@ class ProviderBindingService:
         )
         stored = await self._store.upsert(existing.model_copy(update={"routers": merged}))
         return stored.model_dump(mode="json")
+
+    async def _validate_embedding_transition(
+        self,
+        *,
+        old_routers: dict[str, Any],
+        new_routers: dict[str, Any],
+        project_id: str,
+        binding_id: str,
+        scope: ProviderBindingScope,
+        request_id: str | None,
+    ) -> None:
+        old_endpoints = _router_endpoints(old_routers, "embed_model_router")
+        new_endpoints = _router_endpoints(new_routers, "embed_model_router")
+        has_existing_vectors = False
+        baseline_endpoints: list[dict[str, Any]] | None = None
+        fallback_dimension: int | None = None
+
+        if not old_endpoints and new_endpoints:
+            has_vectors_fn = getattr(self._store, "has_project_vectors", None)
+            has_existing_vectors = bool(await has_vectors_fn(project_id)) if callable(has_vectors_fn) else True
+            if has_existing_vectors:
+                list_fn = getattr(self._store, "list_project_bindings", None)
+                if callable(list_fn):
+                    records = await list_fn(project_id)
+                    broader = [
+                        record
+                        for record in records
+                        if record.enabled
+                        and record.binding_id != binding_id
+                        and _scope_covers(record.scope, scope)
+                        and _router_endpoints(record.routers, "embed_model_router")
+                    ]
+                    if broader:
+                        selected = max(broader, key=lambda record: (record.scope.specificity(), record.binding_id))
+                        baseline_endpoints = _router_endpoints(selected.routers, "embed_model_router")
+                global_endpoints, global_default_dim = _global_embed_baseline()
+                if baseline_endpoints is None:
+                    baseline_endpoints = global_endpoints
+                dim_fn = getattr(self._store, "project_memory_vector_size", None)
+                existing_dim = await dim_fn(project_id) if callable(dim_fn) else None
+                fallback_dimension = existing_dim or global_default_dim
+
+        validate_provider_binding_patch(
+            old_routers,
+            new_routers,
+            project_id=project_id,
+            binding_id=binding_id,
+            scope=scope,
+            request_id=request_id,
+            has_existing_vectors=has_existing_vectors,
+            effective_old_embed_endpoints=baseline_endpoints,
+            fallback_dimension=fallback_dimension,
+        )
 
     async def list_bindings(self, *, project_id: str) -> list[dict[str, Any]]:
         self._ensure_enabled()
@@ -275,10 +332,19 @@ def validate_provider_binding_patch(
     binding_id: str,
     scope: ProviderBindingScope,
     request_id: str | None,
+    has_existing_vectors: bool = False,
+    effective_old_embed_endpoints: list[dict[str, Any]] | None = None,
+    fallback_dimension: int | None = None,
 ) -> None:
     """Reject provider updates that would invalidate stored embedding vectors."""
 
-    blocked_fields = _changed_embedding_identity_fields(old_routers, new_routers)
+    blocked_fields = _changed_embedding_identity_fields(
+        old_routers,
+        new_routers,
+        has_existing_vectors=has_existing_vectors,
+        effective_old_embed_endpoints=effective_old_embed_endpoints,
+        fallback_dimension=fallback_dimension,
+    )
     if not blocked_fields:
         return
     logger.warning(
@@ -296,9 +362,36 @@ def validate_provider_binding_patch(
     )
 
 
-def _changed_embedding_identity_fields(old_routers: dict[str, Any], new_routers: dict[str, Any]) -> list[str]:
+def _changed_embedding_identity_fields(
+    old_routers: dict[str, Any],
+    new_routers: dict[str, Any],
+    *,
+    has_existing_vectors: bool = False,
+    effective_old_embed_endpoints: list[dict[str, Any]] | None = None,
+    fallback_dimension: int | None = None,
+) -> list[str]:
     old_endpoints = _router_endpoints(old_routers, "embed_model_router")
     new_endpoints = _router_endpoints(new_routers, "embed_model_router")
+    if not old_endpoints:
+        if not new_endpoints or not has_existing_vectors:
+            return []
+        baseline_endpoints = list(effective_old_embed_endpoints or [])
+        blocked: list[str] = []
+        max_len = max(len(baseline_endpoints), len(new_endpoints))
+        for index in range(max_len):
+            old_endpoint = baseline_endpoints[index] if index < len(baseline_endpoints) else {}
+            new_endpoint = new_endpoints[index] if index < len(new_endpoints) else {}
+            if old_endpoint.get("model") != new_endpoint.get("model"):
+                blocked.append(f"embed_model_router.endpoints[{index}].model")
+            if index < len(baseline_endpoints):
+                old_dim = _effective_dimension(old_endpoint, fallback_dimension)
+                new_dim = _effective_dimension(new_endpoint, fallback_dimension)
+            else:
+                old_dim = old_endpoint.get("dimensions")
+                new_dim = new_endpoint.get("dimensions")
+            if old_dim != new_dim:
+                blocked.append(f"embed_model_router.endpoints[{index}].dimensions")
+        return blocked
     blocked: list[str] = []
     max_len = max(len(old_endpoints), len(new_endpoints))
     for index in range(max_len):
@@ -308,6 +401,38 @@ def _changed_embedding_identity_fields(old_routers: dict[str, Any], new_routers:
             if old_endpoint.get(field) != new_endpoint.get(field):
                 blocked.append(f"embed_model_router.endpoints[{index}].{field}")
     return blocked
+
+
+def _effective_dimension(endpoint: dict[str, Any], fallback_dimension: int | None) -> int | None:
+    dimensions = endpoint.get("dimensions")
+    return dimensions if isinstance(dimensions, int) and dimensions > 0 else fallback_dimension
+
+
+def _scope_covers(broader: ProviderBindingScope, target: ProviderBindingScope) -> bool:
+    return all(getattr(broader, field) in (None, getattr(target, field)) for field in SCOPE_FIELDS)
+
+
+def _global_embed_baseline() -> tuple[list[dict[str, Any]], int | None]:
+    try:
+        cfg = get_config()
+    except ConfigNotInitializedError:
+        return [], None
+    embed_router = getattr(cfg, "embed_model_router", None)
+    raw_endpoints = getattr(embed_router, "endpoints", None) or []
+    endpoints: list[dict[str, Any]] = []
+    for endpoint in raw_endpoints:
+        if isinstance(endpoint, dict):
+            endpoints.append({"model": endpoint.get("model"), "dimensions": endpoint.get("dimensions")})
+        else:
+            endpoints.append(
+                {
+                    "model": getattr(endpoint, "model", None),
+                    "dimensions": getattr(endpoint, "dimensions", None),
+                }
+            )
+    vector_size = getattr(getattr(cfg, "qdrant", None), "vector_size", None)
+    default_dim = vector_size if isinstance(vector_size, int) and vector_size > 0 else None
+    return endpoints, default_dim
 
 
 def _router_endpoints(routers: dict[str, Any], router_name: str) -> list[dict[str, Any]]:
@@ -325,10 +450,7 @@ def _hydrate_memory_gateway_routers(routers: dict[str, Any], ctx: MemoryRequestC
         for router_name in ("chat_model_router", "embed_model_router", "rerank_model_router")
         for endpoint in _router_endpoints(hydrated, router_name)
         if endpoint.get("transport") == "platform_gateway"
-        or (
-            endpoint.get("transport") is None
-            and MEMORY_GATEWAY_ROUTE_MARKER in str(endpoint.get("api_base") or "")
-        )
+        or (endpoint.get("transport") is None and MEMORY_GATEWAY_ROUTE_MARKER in str(endpoint.get("api_base") or ""))
     ]
     if not memory_endpoints:
         return hydrated
