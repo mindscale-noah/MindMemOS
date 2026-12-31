@@ -236,8 +236,12 @@ class SkillDataService:
 
     async def version_ids(self, skill_id: str) -> list[str]:
         """Read exact family input identities in one scoped query, without loading content."""
+        project_id = _project_id_from_database(self.database)
         rows = await self.database.select(
-            SKILL_VERSIONS_TABLE, filters={"skill_id": skill_id}, fields=["version_id"], limit=None
+            SKILL_VERSIONS_TABLE,
+            filters={"project_id": project_id, "skill_id": skill_id},
+            fields=["version_id"],
+            limit=None,
         )
         return [row["version_id"] for row in rows]
 

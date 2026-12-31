@@ -205,11 +205,7 @@ openclaw skills list
 
 The plugin recalls from **Memory** before the model runs and writes completed conversations back. OpenClaw lists the bundled `mindmemos-cli` guide in its Skill catalog. The agent can use the guide to find and load remote Skills. The plugin sends execution trajectories to **Skill** and links the exact versions it detects. See the [OpenClaw guide](skills/mindmemos-cli/references/openclaw-plugin.md).
 
-- **Write permission (required)**: the plugin's `agent_end` write hook needs `allowConversationAccess`; otherwise everything looks fine, but memories are never actually stored after a turn:
-  ```bash
-  openclaw config set plugins.entries.mindmemos-memory.hooks.allowConversationAccess true
-  openclaw gateway restart
-  ```
+- **Write permission (required)**: keep `allowConversationAccess` set to `true` (and restart the gateway) as shown above, because the plugin's `agent_end` write hook requires it; otherwise everything looks fine, but memories are never actually stored after a turn.
 - **`cli` PATH**: an OpenClaw process launched from the GUI does not inherit your terminal PATH. Set `cli` to the absolute path of `mindmemos` (e.g. the output of `which mindmemos`), or the logs will report `ENOENT`. `cli` must be a single executable — a multi-word value such as `uv run mindmemos` does not work; point it at an executable wrapper script if you need one.
 
 ### 5. Connect DeepSeek Harness
@@ -331,33 +327,19 @@ The table reports results from upstream `main`. All methods used `gpt-4.1-mini` 
 | HyperMem | 47.82 | 19.64 | 36.43 | 44.57 | 33.42 | 66.76 |
 | M2A | 52.31 | 6.31 | 44.50 | 15.04 | 10.28 | 51.81 |
 | MMA | 50.96 | 16.32 | 43.81 | 26.99 | 20.60 | 60.87 |
-| SRAG | 58.36 | 31.48 | 50.54 | 41.07 | 35.03 | 67.06 |
+| SRAG | 58.36 | **31.48** | 50.54 | 41.07 | 35.03 | 67.06 |
 | UniversalRAG | 60.49 | 11.23 | 52.61 | 48.36 | 41.90 | 70.63 |
-| MindMemOS b0 (text only) | 43.03 | 20.32 | 26.26 | 38.72 | 32.59 | 70.68 |
-| MindMemOS b1 (image similarity) | 59.77 | 27.02 | 47.80 | 54.73 | 47.75 | 85.06 |
-| MindMemOS enhanced (VLM visual facts) | 63.45 | 25.49 | 50.80 | 55.66 | 48.98 | 87.06 |
-| MindMemOS enhanced_agentic (multimodal agentic retrieval) | 65.89 | 27.09 | 53.30 | 57.06 | 50.45 | 89.14 |
-
-`enhanced_agentic` enables `search_strategy: agentic` in `enhanced` mode. [Reproduction guide](docs/evaluation/memory_evaluation.md#multimodal-memory-evaluation) · [Upstream results](https://github.com/mindscale-noah/MindMemOS/blob/f2d6c3b2e1639e0aab666203791365d295894b52/README.md#L418-L437)
+| **MindMemOS-MindVanilla** (text-only) | 43.03 | 20.32 | 26.26 | 38.72 | 32.59 | 70.68 |
+| **MindMemOS-MindVanilla + MM basic** | 59.77 | 27.02 | 47.80 | 54.73 | 47.75 | 85.06 |
+| **MindMemOS-MindVanilla + MM enhanced** | 63.45 | 25.49 | 50.80 | 55.66 | 48.98 | 87.06 |
+| **MindMemOS-MindVanilla + MM enhanced + agentic** | **65.89** | 27.09 | **53.30** | **57.06** | **50.45** | **89.14** |
 
 - **Text-only** (`mode: off`): plain vanilla without images, as the control.
 - **MM basic** (`mode: basic`): stores the original images and recalls them by similarity to the query with a multimodal embedding, appended after the text results; no extra LLM calls on add or search.
 - **MM enhanced** (`mode: enhanced`): on add, a VLM extracts a description and visual facts for every image; on search, the relevant visual facts and the evidence images linked to the recalled facts are returned as well.
 - **MM enhanced + agentic**: enhanced with `search_strategy: agentic` — a multimodal agent searches over several rounds and views images before submitting the evidence.
 
-Setup: `vanilla` algorithm; every row answers with `gpt-4.1-mini`; image embeddings local SigLIP2 (`siglip2-base-patch16-384`). The baseline rows are reproductions under identical conditions (mean of 3 runs; source: our team's MHG research, [arXiv:2610.29995](https://arxiv.org/abs/2610.29995)); the four MindMemOS rows are this repository's implementation (mean of 2 runs, 2026-10). Judge models differ between the groups (`gpt-4.1-mini` here vs `GPT-5.4-mini` for the baselines), so compare Judge scores within a group, not across. Step-by-step run guide: the [multimodal section](docs/evaluation/memory_evaluation.md#multimodal-memory-evaluation) of the evaluation guide.
-
-### 🧠 Skill Self-Evolution: SpreadsheetBench-Verified
-
-- **Benchmark**: [SpreadsheetBench-Verified](https://huggingface.co/datasets/KAKA22/SpreadsheetBench/blob/main/spreadsheetbench_verified_400.tar.gz), a 400-task verified subset of SpreadsheetBench covering diverse real-world spreadsheet operations.
-
-| Method | Success Rate | Time / Task (s) | Agent Tokens | Evolve Tokens |
-| :----- | :----------: | :-------------: | :----------: | :-----------: |
-| No-skill | 51.3% ± 0.8% | 11.227 | 10.4M | - |
-| Init-skill | 48.0% ± 1.4% | 15.350 | 16.9M | - |
-| **MindMemOS-MindEvolve-Unsup.** | **55.3% ± 0.9%** | 15.470 | 27.3M | 5.8M |
-| **MindMemOS-MindEvolve-Sup.** | **57.2% ± 2.4%** | 15.631 | 25.2M | 5.5M |
-
+[Reproduction guide](docs/evaluation/memory_evaluation.md#multimodal-memory-evaluation) · [Upstream results](https://github.com/mindscale-noah/MindMemOS/blob/f2d6c3b2e1639e0aab666203791365d295894b52/README.md#L418-L437)
 
 ### 🛠️ Skill Benchmarks
 

@@ -19,9 +19,11 @@ from mindmemos_skill.infra.task_manager.kafka import KafkaTaskManager
 from mindmemos_skill.infra.task_manager.typing import TaskListQuery, TaskStatus
 from mindmemos_skill.persistence.config import SkillPersistenceConfig
 from mindmemos_skill.persistence.constants import LEGACY_SKILL_ID_MAP, SKILL_TASKS_TABLE
+from mindmemos_skill.persistence.db_services.skills import SkillVersionRecord
 from mindmemos_skill.persistence.db_services.tasks import TaskWorkerService
 from mindmemos_skill.persistence.store import SkillPersistence
 from mindmemos_skill.persistence.typing import LegacySkillIdMapping
+from mindmemos_skill.skill import SkillContent, SkillSnapshot
 from sqlalchemy.dialects import postgresql
 
 from .service_config import deployment_config
@@ -232,3 +234,34 @@ async def test_http_task_list_family_and_validation(tmp_path):
             assert response.status_code == 403
     finally:
         await service.close()
+
+
+async def test_version_ids_enforces_project_scope(tmp_path):
+    database = SQLiteDatabase(SQLiteConfig(url=f"sqlite:///{tmp_path / 'skills.db'}"))
+    persistence = SkillPersistence(SkillPersistenceConfig(), database=database)
+    await persistence.initialize_storage()
+    try:
+        snapshot = SkillSnapshot.from_content(
+            SkillContent(content="Body.", name="shared-family", description="Project isolation", standard_format=False)
+        ).model_dump()
+        for project_id, version_id in [("p1", "skv-p1"), ("p2", "skv-p2")]:
+            with persistence.session(Scope(fields={"project_id": project_id})) as session:
+                await session.skills.add(
+                    SkillVersionRecord(
+                        project_id=project_id,
+                        skill_id="sk-shared",
+                        version_id=version_id,
+                        **snapshot,
+                    )
+                )
+
+        with persistence.maintenance() as session:
+            with pytest.raises(RuntimeError, match="project scope"):
+                await session.skills.version_ids("sk-shared")
+
+        with persistence.session(Scope(fields={"project_id": "p1"})) as session:
+            assert await session.skills.version_ids("sk-shared") == ["skv-p1"]
+        with persistence.session(Scope(fields={"project_id": "p2"})) as session:
+            assert await session.skills.version_ids("sk-shared") == ["skv-p2"]
+    finally:
+        await database.close()
